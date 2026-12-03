@@ -22,6 +22,25 @@ export function normalizePhone(raw: string): string {
   return raw;
 }
 
+// 3 Dec (Lika: a phonebook sync added nothing and showed blank counts): an
+// iPhone export carries every contact's photo inline, base64, and a whole
+// phonebook passes the server's 5 MB limit. The server reads no photo, so
+// PHOTO and LOGO properties (with their folded continuation lines) are dropped
+// before the upload. Every other line stays as it was.
+const IMAGE_PROPERTY = /^(?:[^:;\r\n]*\.)?(?:PHOTO|LOGO)[;:]/i;
+const FOLDED_LINE = /^[ \t]/;
+
+export function withoutPhotos(vcf: string): string {
+  const kept: string[] = [];
+  let inImage = false;
+  for (const line of vcf.split("\n")) {
+    if (inImage && FOLDED_LINE.test(line)) continue;
+    inImage = IMAGE_PROPERTY.test(line);
+    if (!inImage) kept.push(line);
+  }
+  return kept.join("\n");
+}
+
 export function normalizeVcfPhones(vcf: string): string {
   return vcf
     .split("\n")

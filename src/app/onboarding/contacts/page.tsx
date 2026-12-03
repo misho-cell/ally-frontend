@@ -6,7 +6,7 @@ import { authHeaders } from "@/lib/deviceId";
 import { getLocale } from "@/lib/i18n";
 import { skipOnboarding } from "@/lib/user";
 import SheetPage from "@/components/SheetPage";
-import { normalizeVcfPhones } from "@/lib/vcfPhones";
+import { normalizeVcfPhones, withoutPhotos } from "@/lib/vcfPhones";
 import { PUSH_PROMPT_DISMISS_KEY, PUSH_WORDS } from "@/components/PushPrompt";
 import { ensurePushSubscription, pushState } from "@/lib/push";
 
@@ -75,6 +75,18 @@ const L = {
 // which is why it is optional and simply not drawn when it is missing.
 type ImportResult = { imported: number; skipped: number; unchanged?: number };
 type PendingContact = { name: string; phones: string[]; email?: string; city?: string };
+
+// 3 Dec (Lika): a refused upload drew the success card with blank counts, so
+// "nothing was saved" looked like "saved". Only a 2xx reply carrying the counts
+// is a result; anything else is the error it is.
+function importResultFrom(ok: boolean, json: unknown): ImportResult | null {
+  if (!ok || typeof json !== "object" || json === null) return null;
+  const body = json as { success?: unknown; data?: unknown };
+  if (body.success === false) return null;
+  const data = (body.data ?? json) as Partial<ImportResult>;
+  if (typeof data.imported !== "number" || typeof data.skipped !== "number") return null;
+  return data as ImportResult;
+}
 
 export default function OnboardingContactsPage() {
   const s = L[getLocale()];
@@ -164,8 +176,9 @@ export default function OnboardingContactsPage() {
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ contacts }),
       });
-      const json = await res.json();
-      setResult(json.data ?? json);
+      const imported = importResultFrom(res.ok, await res.json().catch(() => null));
+      if (imported === null) throw new Error(s.importError);
+      setResult(imported);
       forgetPending();
     } catch (err) {
       setError(err instanceof Error ? err.message : s.importError);
@@ -221,15 +234,16 @@ export default function OnboardingContactsPage() {
     setError("");
     setLoading(true);
     try {
-      // Launch day: local Georgian numbers get +995 before the upload (lib/vcfPhones).
-      const vcfContent = normalizeVcfPhones(await file.text());
+      // Launch day: local Georgian numbers get +995 before the upload; photos are dropped (lib/vcfPhones).
+      const vcfContent = normalizeVcfPhones(withoutPhotos(await file.text()));
       const res = await fetch(`${BASE_URL}/contacts/import-vcf`, {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ vcfContent }),
       });
-      const json = await res.json();
-      setResult(json.data ?? json);
+      const imported = importResultFrom(res.ok, await res.json().catch(() => null));
+      if (imported === null) throw new Error(s.importError);
+      setResult(imported);
       forgetPending();
     } catch (err) {
       setError(err instanceof Error ? err.message : s.importError);
