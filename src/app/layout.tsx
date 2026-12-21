@@ -1,14 +1,4 @@
 import type { Metadata, Viewport } from "next";
-import "./globals.css";
-import InstallPrompt from "@/components/InstallPrompt";
-import BuildTag from "@/components/BuildTag";
-import SwUpdater from "@/components/SwUpdater";
-import LocaleHtml from "@/components/LocaleHtml";
-import PastDueBanner from "@/components/PastDueBanner";
-import CheckoutReturn from "@/components/CheckoutReturn";
-import PushHeartbeat from "@/components/PushHeartbeat";
-import PushRouter from "@/components/PushRouter";
-import ThemeColor from "@/components/ThemeColor";
 
 export const metadata: Metadata = {
   title: "Netai",
@@ -61,16 +51,7 @@ export default function RootLayout({
         />
       </head>
       <body className="h-full antialiased">
-        <LocaleHtml />
-        <ThemeColor />
-        <PastDueBanner />
-        <CheckoutReturn />
-        <PushHeartbeat />
-        <PushRouter />
         {children}
-        <InstallPrompt />
-        <BuildTag />
-        <SwUpdater />
       </body>
     </html>
   );

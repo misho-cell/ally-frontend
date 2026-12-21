@@ -23,11 +23,7 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    '/chat',
-    '/chat/:path*',
-    '/admin/((?!login).+)',
-    '/onboarding/:path*',
-    '/evening-card',
-  ],
+  // Misho, 21 Dec: the signed-in app pages are gone (next.config redirects
+  // them home); only the admin console is gated here now.
+  matcher: ['/admin/((?!login).+)'],
 }
