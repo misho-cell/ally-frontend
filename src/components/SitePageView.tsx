@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { SITE_PAGES } from "@/site/pages.generated";
 import type { SitePageName } from "@/site/types";
-import { installBridge } from "@/site/bridge";
+import { installBridge, loadWhatsappNumber } from "@/site/bridge";
 import { loadOffer, renderPlans, wirePlanButtons } from "@/site/plans";
 
 /**
@@ -70,6 +70,8 @@ export default function SitePageView({ name }: { readonly name: SitePageName }) 
     installBridge(page.lang);
 
     (async () => {
+      // The design's WhatsApp links read the number when their script runs.
+      await loadWhatsappNumber();
       if (document.getElementById("plansLive")) {
         renderPlans(document, await loadOffer(), page.lang);
         wirePlanButtons(document, page.lang, showToast);

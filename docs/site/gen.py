@@ -50,6 +50,60 @@ def fix_links(t):
     return t
 
 
+
+# Misho, 22 Dec: the WhatsApp window confirms the number and opens Netai's chat
+# with what the person typed. A number the server does not know is asked for
+# its name in the same window (the typed text would be lost on the sign-up page),
+# and a member signing in here has chosen WhatsApp (via:'wa', see bridge.ts).
+WA_NAME_INPUT = """
+ <input id="waName" hidden aria-label="${t('სახელი და გვარი','First and last name')}" placeholder="${t('სახელი და გვარი','First and last name')}" autocomplete="name">"""
+WA_GATE_FUNCS = """ const nameIn=q('#waName');
+ function askName(){step=2;clearInterval(clock);otp.hidden=true;q('#waLinks').hidden=true;nameIn.hidden=false;q('#waTitle').textContent=t('რეგისტრაცია','Sign up');q('#waNote').textContent=t('ეს ნომერი ჯერ არ არის რეგისტრირებული. შეიყვანე სახელი და გვარი.','This number is not registered yet. Enter your first and last name.');go.textContent=t('გაგრძელება','Continue');setTimeout(()=>nameIn.focus(),0)}
+ function openChat(data){const dest=String(data.whatsappNumber||window.netaiSettings.whatsapp||'').replace(/^\\+/,'');if(!/^[1-9]\\d{7,14}$/.test(dest)){q('#waTitle').textContent=t('ნომერი დადასტურებულია','Number verified');q('#waNote').textContent=t('Netai-ის WhatsApp ნომერი ჯერ არ არის დაკავშირებული.','Netai’s WhatsApp number is not connected yet.');form.hidden=true;return}location.assign('https://wa.me/'+dest+'?text='+encodeURIComponent(draft));modal.close()}
+ async function named(){
+   if(pending||!modal.open)return;
+   error.textContent='';
+   const name=nameIn.value.trim().split(/\\s+/).filter(Boolean).join(' ');
+   if(name.split(' ').length<2){error.textContent=t('შეიყვანე სახელი და გვარი.','Enter your first and last name.');nameIn.focus();return}
+   const id=++run;busy(true);nameIn.disabled=true;
+   try{const data=await request('name',{phone:number,name});if(id!==run||!modal.open)return;openChat(data)}
+   catch(e){if(id!==run)return;error.textContent=e.detail||(e.message==='limit'?t('ცოტა ხანში სცადე თავიდან.','Please try again later.'):t('სერვერთან დაკავშირება ვერ მოხერხდა. სცადე თავიდან.','Unable to complete the request. Try again.'))}
+   finally{if(id===run){busy(false);nameIn.disabled=false}}
+ }
+"""
+
+
+def wa_gate(js):
+    if "modal.id='waGate'" not in js:
+        return js
+    swaps = [
+        (r'(<input id="waOtp"[^>]*>)', None),
+        ("""if(!res.ok||data.ok!==true)throw Error(""",
+         """if(res.status===404&&action==='verify')throw Error('name');
+   if(res.status===403&&action==='name'){const x=Error('refused');x.detail=data.message;throw x}
+   if(!res.ok||data.ok!==true)throw Error("""),
+        ("{phone:number,code:otp.value}", "{phone:number,code:otp.value,via:'wa'}"),
+        ("q('#waNumber').hidden=!!step;", "q('#waNumber').hidden=!!step;q('#waName').hidden=true;"),
+        ("""}catch(e){
+     if(id!==run)return;
+     error.textContent=e.message==='code'""", """}catch(e){
+     if(id!==run)return;
+     if(e.message==='name'){askName();return}
+     error.textContent=e.message==='code'"""),
+        ("form.onsubmit=e=>{e.preventDefault();submit(!!step)};",
+         WA_GATE_FUNCS + " form.onsubmit=e=>{e.preventDefault();if(step===2)named();else submit(!!step)};"),
+    ]
+    for old, new in swaps:
+        if new is None:
+            js, n = re.subn(old, lambda m: m.group(1) + WA_NAME_INPUT, js, count=1)
+        else:
+            n = js.count(old)
+            js = js.replace(old, new)
+        if n != 1:
+            raise SystemExit('wa_gate: expected one match for ' + old[:50])
+    return js
+
+
 def fix_script(js):
     js = re.sub(r'window\.netaiSettings\s*=\s*\{[^}]*\};?',
                 'window.netaiSettings = {demo:false, whatsapp:(window.__NETAI_WA__||"")};', js)
@@ -63,10 +117,7 @@ def fix_script(js):
     # The home page's account script: uploads go through the bridge, not a raw XHR.
     js = re.sub(r'return new Promise\(\(res, rej\) => \{\s*const x = new XMLHttpRequest\(\);.*?x\.send\(fd\);\s*\}\);',
                 'return window.netaiBridge.upload(file, onProgress);', js, flags=re.S)
-    # A number the server does not know: sign-up asks for the name.
-    js = js.replace("""if(!res.ok||data.ok!==true)throw Error(""",
-                    """if(res.status===404){location.assign((ka?'/login':'/login?lang=en')+'#signup');throw Error('server')}
-   if(!res.ok||data.ok!==true)throw Error(""")
+    js = wa_gate(js)
     js = js.replace("""      stopTimer(); signIn(res.user);
     } catch (ex) {""", """      stopTimer(); signIn(res.user);
     } catch (ex) {

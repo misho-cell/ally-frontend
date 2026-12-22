@@ -97,13 +97,29 @@ async function sendCode(body: Record<string, unknown>): Promise<Response> {
   return reply.ok ? json({ ok: true }) : refusal(reply, "send_failed");
 }
 
-function signedIn(token: string, user: Partial<SiteUser>): Response {
+async function signedIn(token: string, user: Partial<SiteUser>): Promise<Response> {
   clearSessionToken();
   clearUserScopedStorage();
   persistSessionToken(token);
   forgetLinkCode();
   try { sessionStorage.removeItem(PENDING_KEY); } catch { /* nothing to forget */ }
-  return json({ ok: true, user, whatsappNumber: whatsappNumber() });
+  return json({ ok: true, user, whatsappNumber: await loadWhatsappNumber() });
+}
+
+/**
+ * Misho, 22 Dec: the WhatsApp window on the site sends the person into Netai's
+ * chat, where the assistant answers only someone who chose WhatsApp. A member
+ * who signs in through that window has just chosen it, so it is switched on.
+ * A failure leaves the switch as it was; the chat itself then says so.
+ */
+async function chooseWhatsapp(): Promise<void> {
+  try {
+    await fetch(`${API}/profile/whatsapp`, {
+      method: "PUT",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ opted_in: true }),
+    });
+  } catch { /* the chat tells the person how to switch it on */ }
 }
 
 async function register(phone: string, pending: Pending): Promise<Response> {
@@ -121,6 +137,15 @@ async function register(phone: string, pending: Pending): Promise<Response> {
   return signedIn(token, { name: pending.name, phone });
 }
 
+/** The WhatsApp window's last step for a new number: the name, then the account. */
+async function nameAndRegister(body: Record<string, unknown>): Promise<Response> {
+  const phone = String(body.phone ?? "");
+  const name = String(body.name ?? "").trim().split(NAME_SPLIT).filter(Boolean).join(" ");
+  if (!phone || name.split(" ").length < 2) return json({ ok: false, message: "name_required" }, 400);
+  const pending = readPending() ?? { mode: "signup", name: "", ref: readLinkCode() };
+  return register(phone, { ...pending, name });
+}
+
 async function verify(body: Record<string, unknown>, lang: string): Promise<Response> {
   const phone = String(body.phone ?? "");
   const pending = readPending() ?? { mode: "signup", name: "", ref: readLinkCode() };
@@ -129,7 +154,11 @@ async function verify(body: Record<string, unknown>, lang: string): Promise<Resp
   const login = await server("/auth/complete-login", pending.ref ? { phone, referralCode: pending.ref } : { phone });
   if (!login.ok) return refusal(login, login.reason || "login_failed");
   const token = typeof login.data.token === "string" ? login.data.token : "";
-  if (login.data.isNewUser !== true && token) return signedIn(token, { phone });
+  if (login.data.isNewUser !== true && token) {
+    const reply = await signedIn(token, { phone });
+    if (body.via === "wa") await chooseWhatsapp();
+    return reply;
+  }
   if (pending.name.split(NAME_SPLIT).filter(Boolean).length >= 2) return register(phone, pending);
   // A number the server does not know, reached without a name (the login tab,
   // or WhatsApp's short form): the sign-up form asks for it.
@@ -221,8 +250,24 @@ async function upload(file: File, onProgress: (pct: number) => void): Promise<{ 
   return { count: Number.isFinite(imported) ? imported : 0 };
 }
 
-function whatsappNumber(): string {
-  return (process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? "").replace(/\D/g, "");
+let waNumber = (process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? "").replace(/\D/g, "");
+
+/**
+ * Netai's WhatsApp number, for the site's wa.me links. The server owns it
+ * (GET /whatsapp/number reads it from Meta); a value set on the frontend host
+ * still wins. "" when neither has one, which the design shows as not connected.
+ */
+export async function loadWhatsappNumber(): Promise<string> {
+  if (!waNumber) {
+    try {
+      const reply = await server("/whatsapp/number");
+      const n = typeof reply.data.number === "string" ? reply.data.number.replace(/\D/g, "") : "";
+      if (reply.ok && n) waNumber = n;
+    } catch { /* not connected yet: the links stay without a number */ }
+  }
+  window.__NETAI_WA__ = waNumber;
+  if (window.netaiSettings) window.netaiSettings.whatsapp = waNumber;
+  return waNumber;
 }
 
 declare global {
@@ -247,6 +292,7 @@ export function installBridge(lang: string): () => void {
     try {
       if (url === "/api/auth/send-code") return await sendCode(body);
       if (url === "/api/auth/verify") return await verify(body, lang);
+      if (url === "/api/auth/name") return await nameAndRegister(body);
       if (url === "/api/auth/logout") return logout();
       if (url === "/api/me") return await me();
     } catch {
@@ -256,8 +302,8 @@ export function installBridge(lang: string): () => void {
   };
   window.fetch = route as typeof window.fetch;
   window.netaiBridge = { upload };
-  window.__NETAI_WA__ = whatsappNumber();
-  window.netaiSettings = { demo: false, whatsapp: whatsappNumber() };
+  window.__NETAI_WA__ = waNumber;
+  window.netaiSettings = { demo: false, whatsapp: waNumber };
   const ref = new URLSearchParams(window.location.search).get("ref")?.trim();
   if (ref) rememberLinkCode(ref);
   return () => {
