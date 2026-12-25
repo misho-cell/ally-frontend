@@ -3,10 +3,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { adminAuthHeaders } from "@/lib/deviceId";
-import { fmtDate, fmtDateTime, fmtRelative, isFuture } from "@/lib/date";
+import { fmtDate, fmtDateTime, fmtRelative, fmtTbilisi, isFuture } from "@/lib/date";
 import PilotThreadsCard from "@/components/PilotThreadsCard";
 import AdminPushBlock from "@/components/AdminPushBlock";
 import AdminTokensBlock from "@/components/AdminTokensBlock";
+import AdminEngagementBlock, { type Engagement } from "@/components/AdminEngagementBlock";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const ACCENT = "#23261F";
@@ -84,6 +85,8 @@ type UserProfile = {
     pushSubscriptionsCount: number;
   };
   timeline: { type: string; at: string }[];
+  // Lika, 23 Dec: Netai entry, sessions, conversations, registration, uploads.
+  engagement?: Engagement;
   diagnostics?: { block: string; message: string }[];
   // Task 5 (8 Sept): four account-state flags shown as badges up top.
   states?: {
@@ -202,6 +205,7 @@ export default function AdminUserDetailPage() {
               </div>
             )}
             <AccountBlock a={data.account} states={data.states} cohort={data.cohort ?? null} />
+            {data.engagement && <AdminEngagementBlock e={data.engagement} />}
             <PilotThreadsCard userId={id} />
             {data.usage && <UsageBlock u={data.usage} />}
             <AdminTokensBlock userId={id} />
@@ -267,7 +271,7 @@ function AccountBlock({ a, states, cohort }: { a: UserProfile["account"]; states
         <KV k="დამსაქმებელი" v={a.employer ?? "—"} />
         <KV k="პოზიცია" v={a.jobPosition ?? "—"} />
         <KV k="ქალაქი" v={a.city ?? "—"} />
-        <KV k="რეგისტრაცია" v={fmtDate(a.createdAt)} />
+        <KV k="ანგარიში შეიქმნა (Ally ან Netai)" v={fmtTbilisi(a.createdAt)} />
         <KV k="Trial სრულდება" v={fmtDate(a.trialEndsAt)} />
         <KV k="პერიოდი სრულდება" v={fmtDate(a.currentPeriodEndsAt)} />
         <KV k="Paddle Customer" v={a.paddleCustomerId ?? "—"} />
@@ -385,10 +389,10 @@ function ActivityBlock({ a }: { a: UserProfile["activity"] }) {
   return (
     <Card title="აქტივობა">
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Kpi value={String(a.threadsCount)} label="სრედები" />
-        <Kpi value={String(a.messageCount)} label="მესიჯები" />
-        <Kpi value={fmtDate(a.firstActivityAt)} label="პირველი" small />
-        <Kpi value={fmtDate(a.lastActivityAt)} label="ბოლო" small />
+        <Kpi value={String(a.threadsCount)} label="საუბრები, სადაც დაწერა" />
+        <Kpi value={String(a.messageCount)} label="მესიჯები, ორივე მხრიდან" />
+        <Kpi value={fmtTbilisi(a.firstActivityAt)} label="მისი პირველი მესიჯი" small />
+        <Kpi value={fmtTbilisi(a.lastActivityAt)} label="მისი ბოლო მესიჯი" small />
       </div>
       {a.activityByDay.length === 0 ? <Empty /> : <BarChart data={filled} />}
     </Card>

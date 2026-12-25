@@ -4,9 +4,11 @@ import { useState, useEffect } from "react";
 import { apiFetch, ApiError } from "@/lib/api";
 import { unwrapData, pickArray, recordItems, isRecord } from "@/lib/payload";
 import { previewLine } from "@/lib/titles";
+import { fmtTbilisi } from "@/lib/date";
 
 // Task 16 (9 Sept, D147): during the pilot the founder's admin login can read
-// any user↔Netai conversation from the user page. Any 403 (other admin, pilot
+// any user↔Netai conversation from the user page. Lika, 23 Dec: reopened for
+// the named admin logins on the server's list, inside the same bounded window. Any 403 (other admin, pilot
 // ended, switched off) hides the card entirely — it is not an error. Nothing
 // is written on the user's side. The route disables itself after 15 Oct.
 
@@ -50,9 +52,20 @@ const KIND_CLS: Record<string, string> = {
 };
 
 function fmt(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? "" : d.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return iso ? fmtTbilisi(iso) : "";
+}
+
+type Unanswered = { threadId: number | null; content: string; createdAt: string };
+
+// Lika, 23 Dec: a person's line is unanswered when nothing Netai said in that
+// conversation came after it, the server's own rule for the count on the
+// page. Only plain messages take part: a step or an error is not an answer.
+function unansweredIndexes(ms: Message[]): Set<number> {
+  let lastAnswer = -1;
+  ms.forEach((m, i) => { if ((m.kind ?? "message") === "message" && m.role === "assistant") lastAnswer = i; });
+  const out = new Set<number>();
+  ms.forEach((m, i) => { if ((m.kind ?? "message") === "message" && m.role === "user" && i > lastAnswer) out.add(i); });
+  return out;
 }
 
 export default function PilotThreadsCard({ userId }: { userId: string }) {
@@ -63,6 +76,20 @@ export default function PilotThreadsCard({ userId }: { userId: string }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [error, setError] = useState<string | null>(null);
+  const [unanswered, setUnanswered] = useState<Unanswered[] | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    apiFetch<unknown>(`/admin/pilot/unanswered?user_id=${encodeURIComponent(userId)}`, { admin: true })
+      .then((res) => {
+        const d = unwrapData(res);
+        if (alive) setUnanswered(recordItems(pickArray(isRecord(d) ? d : {}, ["messages"])) as Unanswered[]);
+      })
+      // The threads read below says why when the reader refuses; this list
+      // simply stays hidden, never drawn as „none".
+      .catch(() => { if (alive) setUnanswered(null); });
+    return () => { alive = false; };
+  }, [userId]);
 
   useEffect(() => {
     let alive = true;
@@ -105,6 +132,19 @@ export default function PilotThreadsCard({ userId }: { userId: string }) {
     <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
       <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-gray-500">საუბრები (პილოტი)</h2>
       {error && <p className="mb-3 text-sm text-red-600">{error}</p>}
+      {unanswered && unanswered.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-800">უპასუხოდ დარჩენილი მესიჯები ({unanswered.length})</p>
+          <div className="flex flex-col gap-2">
+            {unanswered.map((u, i) => (
+              <div key={i} className="text-sm text-amber-900">
+                <span className="text-xs text-amber-700">{fmt(u.createdAt)}{u.threadId !== null ? ` · #${u.threadId}` : ""}</span>
+                <p className="whitespace-pre-wrap break-words">{u.content}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {threads === null ? (
         <span className="h-5 w-5 animate-spin rounded-full border-2 border-gray-200 border-t-[#23261F] inline-block" />
       ) : threads.length === 0 ? (
@@ -115,6 +155,7 @@ export default function PilotThreadsCard({ userId }: { userId: string }) {
             const key = String(t.id);
             const isOpen = openId === key;
             const ms = messages[key];
+            const unansweredAt = ms ? unansweredIndexes(ms) : new Set<number>();
             return (
               <div key={key} className="rounded-xl border border-gray-100">
                 <button type="button" onClick={() => open(t)} className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left">
@@ -157,8 +198,12 @@ export default function PilotThreadsCard({ userId }: { userId: string }) {
                         );
                       }
                       const mine = m.role === "user";
+                      const left = unansweredAt.has(i);
                       return (
-                        <div key={i} className={`max-w-[85%] rounded-xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${mine ? "self-end bg-[#23261F] text-white" : "self-start bg-gray-100 text-gray-800"}`}>
+                        <div key={i} className={`max-w-[85%] rounded-xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${mine ? "self-end bg-[#23261F] text-white" : "self-start bg-gray-100 text-gray-800"} ${left ? "ring-2 ring-amber-400" : ""}`}>
+                          <div className={`mb-1 text-[10px] font-semibold uppercase tracking-wide ${mine ? "text-white/70" : "text-gray-500"}`}>
+                            {mine ? "მომხმარებელი" : "Netai"}{left ? " · უპასუხოდ დარჩა" : ""}
+                          </div>
                           {m.content}
                           <div className={`mt-1 flex flex-wrap items-center gap-2 text-[10px] ${mine ? "text-white/60" : "text-gray-400"}`}>
                             {m.created_at && <span>{fmt(m.created_at)}</span>}

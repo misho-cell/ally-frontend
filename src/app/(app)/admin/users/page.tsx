@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { adminAuthHeaders } from "@/lib/deviceId";
-import { fmtDate, fmtRelative } from "@/lib/date";
+import { fmtRelative, fmtTbilisi } from "@/lib/date";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
@@ -15,6 +15,8 @@ type UserListItem = {
   subscriptionStatus: string | null;
   createdAt: string | null;
   lastActiveAt: string | null;
+  // Lika, 23 Dec: the earliest thing they did in Netai themselves; null = never came in.
+  netaiFirstEntryAt: string | null;
   contactsCount: number;
 };
 
@@ -37,18 +39,23 @@ export default function AdminUsersPage() {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [subscribed, setSubscribed] = useState(true); // default: subscribers only
+  // Lika, 23 Dec: by the Tbilisi day a person first came into Netai; either side may be empty.
+  const [entryFrom, setEntryFrom] = useState("");
+  const [entryTo, setEntryTo] = useState("");
   const [users, setUsers] = useState<UserListItem[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(
-    async (query: string, subsOnly: boolean) => {
+    async (query: string, subsOnly: boolean, from: string, to: string) => {
       setLoading(true);
       setError(false);
       try {
         const params = new URLSearchParams({ q: query, limit: "50" });
         if (subsOnly) params.set("subscribed", "true");
+        if (from) params.set("first_entry_from", from);
+        if (to) params.set("first_entry_to", to);
         const res = await fetch(`${BASE_URL}/admin/users?${params.toString()}`, {
           headers: adminAuthHeaders(),
         });
@@ -74,11 +81,11 @@ export default function AdminUsersPage() {
   // Debounced fetch on q / toggle change (and initial load).
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => load(q, subscribed), 300);
+    debounceRef.current = setTimeout(() => load(q, subscribed, entryFrom, entryTo), 300);
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [q, subscribed, load]);
+  }, [q, subscribed, entryFrom, entryTo, load]);
 
   return (
     <div className="min-h-full bg-gray-50">
@@ -126,6 +133,34 @@ export default function AdminUsersPage() {
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
+          <span>Netai-ში პირველად შემოვიდა (თბილისის დროით):</span>
+          <input
+            type="date"
+            value={entryFrom}
+            onChange={(e) => setEntryFrom(e.target.value)}
+            aria-label="დან"
+            className="rounded-lg border border-gray-200 bg-white px-2 py-1 text-base"
+          />
+          <span>—</span>
+          <input
+            type="date"
+            value={entryTo}
+            onChange={(e) => setEntryTo(e.target.value)}
+            aria-label="მდე"
+            className="rounded-lg border border-gray-200 bg-white px-2 py-1 text-base"
+          />
+          {(entryFrom || entryTo) && (
+            <button
+              type="button"
+              onClick={() => { setEntryFrom(""); setEntryTo(""); }}
+              className="rounded-lg px-2 py-1 text-xs text-gray-400 hover:text-gray-700"
+            >
+              გასუფთავება
+            </button>
+          )}
+        </div>
+
         {loading ? (
           <div className="flex flex-col gap-2">
             {[0, 1, 2, 3, 4].map((i) => (
@@ -137,7 +172,7 @@ export default function AdminUsersPage() {
             <p className="text-sm text-gray-500">მონაცემების ჩატვირთვა ვერ მოხერხდა</p>
             <button
               type="button"
-              onClick={() => load(q, subscribed)}
+              onClick={() => load(q, subscribed, entryFrom, entryTo)}
               className="rounded-xl bg-[#23261F] px-5 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90"
             >
               ხელახლა ცდა
@@ -145,7 +180,9 @@ export default function AdminUsersPage() {
           </div>
         ) : !users || users.length === 0 ? (
           <p className="py-12 text-center text-sm text-gray-400">
-            {subscribed ? "გამომწერი ჯერ არ არის" : "მომხმარებელი ვერ მოიძებნა"}
+            {entryFrom || entryTo
+              ? "ამ დღეებში Netai-ში პირველად არავინ შემოსულა"
+              : subscribed ? "გამომწერი ჯერ არ არის" : "მომხმარებელი ვერ მოიძებნა"}
           </p>
         ) : (
           <div className="flex flex-col gap-2">
@@ -168,7 +205,10 @@ export default function AdminUsersPage() {
                   <span className="text-xs text-gray-400">
                     {u.contactsCount} კონტაქტი · {fmtRelative(u.lastActiveAt)}
                   </span>
-                  <span className="text-[11px] text-gray-300">დარეგ.: {fmtDate(u.createdAt)}</span>
+                  <span className="text-[11px] text-gray-400">
+                    Netai-ში პირველად: {u.netaiFirstEntryAt ? fmtTbilisi(u.netaiFirstEntryAt) : "ჯერ არ შემოსულა"}
+                  </span>
+                  <span className="text-[11px] text-gray-300">ანგარიში შეიქმნა: {fmtTbilisi(u.createdAt)}</span>
                 </div>
               </button>
             ))}

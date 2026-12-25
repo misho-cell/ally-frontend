@@ -46,3 +46,30 @@ export function isFuture(iso: string | null | undefined): boolean {
   const d = new Date(iso);
   return !isNaN(d.getTime()) && d.getTime() > Date.now();
 }
+
+// Lika, 23 Dec: the admin reads times as Tbilisi times, whatever the browser's
+// own zone is, with the year and the hour, so two screens agree on a moment.
+export const ADMIN_TIME_ZONE = "Asia/Tbilisi";
+
+export function fmtTbilisi(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleString("ka-GE", {
+    timeZone: ADMIN_TIME_ZONE,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+// Minutes as „1 სთ 25 წთ" or „25 წთ".
+export function fmtMinutes(minutes: number | null | undefined): string {
+  if (minutes === null || minutes === undefined || !Number.isFinite(minutes)) return "—";
+  const m = Math.max(0, Math.round(minutes));
+  const h = Math.floor(m / 60);
+  return h > 0 ? `${h} სთ ${m % 60} წთ` : `${m} წთ`;
+}
