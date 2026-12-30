@@ -31,6 +31,8 @@ export interface SiteUser {
   readonly tokensTotal: number;
   readonly referralCode: string;
   readonly contactsCount: number;
+  /** Lika, 30 Dec: granted, declined, postponed or none (GET /profile/whatsapp). */
+  readonly whatsapp: string;
 }
 
 interface ServerReply {
@@ -103,23 +105,51 @@ async function signedIn(token: string, user: Partial<SiteUser>): Promise<Respons
   persistSessionToken(token);
   forgetLinkCode();
   try { sessionStorage.removeItem(PENDING_KEY); } catch { /* nothing to forget */ }
-  return json({ ok: true, user, whatsappNumber: await loadWhatsappNumber() });
+  const [whatsappNumber, askConsent] = await Promise.all([loadWhatsappNumber(), siteShouldAsk()]);
+  return json({ ok: true, user, whatsappNumber, askConsent });
+}
+
+/** A PUT to the server, signed in; the reply in the server's own shape. */
+async function put(path: string, body: unknown): Promise<ServerReply> {
+  const res = await fetch(`${API}${path}`, {
+    method: "PUT",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(body),
+  });
+  const raw = record(await res.json().catch(() => ({})));
+  const message = typeof raw.error === "string" ? raw.error : "";
+  return { ok: res.ok && raw.success !== false, status: res.status, data: record(raw.data), message, reason: "" };
 }
 
 /**
- * Misho, 22 Dec: the WhatsApp window on the site sends the person into Netai's
- * chat, where the assistant answers only someone who chose WhatsApp. A member
- * who signs in through that window has just chosen it, so it is switched on.
- * A failure leaves the switch as it was; the chat itself then says so.
+ * Lika's task, 30 Dec: whether the site asks the WhatsApp question before the
+ * chat opens. Only a person who has chosen nothing anywhere is asked; when the
+ * server cannot say, the site does not ask and the chat asks instead.
  */
-async function chooseWhatsapp(): Promise<void> {
+async function siteShouldAsk(): Promise<boolean> {
   try {
-    await fetch(`${API}/profile/whatsapp`, {
-      method: "PUT",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ opted_in: true }),
-    });
-  } catch { /* the chat tells the person how to switch it on */ }
+    const reply = await server("/profile/whatsapp", undefined, true);
+    return reply.ok && reply.data.site_should_ask === true;
+  } catch {
+    return false;
+  }
+}
+
+const SITE_CHOICES: ReadonlySet<string> = new Set(["granted", "postponed"]);
+
+/** The site's answer to the question, saved before the chat opens. */
+async function choose(body: Record<string, unknown>): Promise<Response> {
+  const choice = String(body.choice ?? "");
+  if (!SITE_CHOICES.has(choice) || !readSessionToken()) return json({ ok: false }, 400);
+  const reply = await put("/profile/whatsapp/choice", { choice });
+  return reply.ok ? json({ ok: true }) : json({ ok: false }, reply.status === 401 ? 401 : 502);
+}
+
+/** The account menu's switch: Netai's WhatsApp messages on or off. */
+async function switchWhatsapp(body: Record<string, unknown>): Promise<Response> {
+  if (typeof body.on !== "boolean" || !readSessionToken()) return json({ ok: false }, 400);
+  const reply = await put("/profile/whatsapp", { opted_in: body.on });
+  return reply.ok ? json({ ok: true }) : json({ ok: false }, reply.status === 401 ? 401 : 502);
 }
 
 async function register(phone: string, pending: Pending): Promise<Response> {
@@ -129,7 +159,7 @@ async function register(phone: string, pending: Pending): Promise<Response> {
     const line = typeof elig.data.refusalLine === "string" ? elig.data.refusalLine : "";
     return json({ ok: false, message: line || elig.message || "invitation_required" }, 403);
   }
-  const body: Record<string, unknown> = { phone, name: pending.name, whatsapp_opt_in: true };
+  const body: Record<string, unknown> = { phone, name: pending.name };
   if (pending.ref) body.referralCode = pending.ref;
   const reg = await server("/auth/register", body);
   const token = typeof reg.data.token === "string" ? reg.data.token : "";
@@ -154,11 +184,7 @@ async function verify(body: Record<string, unknown>, lang: string): Promise<Resp
   const login = await server("/auth/complete-login", pending.ref ? { phone, referralCode: pending.ref } : { phone });
   if (!login.ok) return refusal(login, login.reason || "login_failed");
   const token = typeof login.data.token === "string" ? login.data.token : "";
-  if (login.data.isNewUser !== true && token) {
-    const reply = await signedIn(token, { phone });
-    if (body.via === "wa") await chooseWhatsapp();
-    return reply;
-  }
+  if (login.data.isNewUser !== true && token) return signedIn(token, { phone });
   if (pending.name.split(NAME_SPLIT).filter(Boolean).length >= 2) return register(phone, pending);
   // A number the server does not know, reached without a name (the login tab,
   // or WhatsApp's short form): the sign-up form asks for it.
@@ -170,11 +196,12 @@ async function verify(body: Record<string, unknown>, lang: string): Promise<Resp
 
 async function me(): Promise<Response> {
   if (!readSessionToken()) return json({ ok: false }, 401);
-  const [profile, tokens, invite, onboarding] = await Promise.all([
+  const [profile, tokens, invite, onboarding, whatsapp] = await Promise.all([
     server("/profile", undefined, true),
     server("/billing/tokens", undefined, true),
     server("/profile/invite-link", undefined, true),
     server("/profile/onboarding", undefined, true),
+    server("/profile/whatsapp", undefined, true),
   ]);
   if (profile.status === 401) {
     clearSessionToken();
@@ -193,6 +220,7 @@ async function me(): Promise<Response> {
     tokensTotal: Number.isFinite(granted) && granted > 0 ? granted : balance,
     referralCode: typeof invite.data.code === "string" ? invite.data.code : "",
     contactsCount: Number(onboarding.data.contacts_count ?? 0) || 0,
+    whatsapp: typeof whatsapp.data.status === "string" ? whatsapp.data.status : "none",
   };
   return json(user);
 }
@@ -295,6 +323,8 @@ export function installBridge(lang: string): () => void {
       if (url === "/api/auth/name") return await nameAndRegister(body);
       if (url === "/api/auth/logout") return logout();
       if (url === "/api/me") return await me();
+      if (url === "/api/whatsapp/choice") return await choose(body);
+      if (url === "/api/whatsapp/switch") return await switchWhatsapp(body);
     } catch {
       return json({ ok: false, message: "network" }, 503);
     }

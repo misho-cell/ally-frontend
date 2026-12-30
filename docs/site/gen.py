@@ -73,6 +73,20 @@ WA_GATE_FUNCS = """ const nameIn=q('#waName');
 """
 
 
+# Lika's task, 30 Dec (through Misho): before the chat opens, a person who has
+# made no choice yet is asked once whether Netai may be their assistant in
+# WhatsApp. Either answer is saved first (PUT /profile/whatsapp/choice through
+# the bridge), then the chat opens. A person who already chose is not asked.
+WA_CONSENT_HTML = """<p role="alert" id="waError"></p>
+ <div id="waConsent" hidden><button type="button" class="btn-wa" id="waAgree" style="white-space:normal;height:auto;min-height:54px;padding:12px 16px;line-height:1.35">${t('ვეთანხმები და გადავდივარ WhatsApp-ში','I agree, open WhatsApp')}</button>
+ <button type="button" id="waLater">${t('მოგვიანებით','Later')}</button>
+ <small style="display:block;margin-top:12px;font-size:.8rem;color:#a7c0bb">${t('თანხმობის გაუქმება შეიძლება პროფილიდან ან ჩატში სიტყვით „გაჩერება“.','You can withdraw consent from your profile or by writing “stop” in the chat.')}</small></div>"""
+WA_CONSENT_FUNCS = """ const consentBox=q('#waConsent');
+ function askConsent(data){step=3;clearInterval(clock);otp.hidden=true;nameIn.hidden=true;q('#waLinks').hidden=true;q('#waNumber').hidden=true;go.hidden=true;error.textContent='';q('#waTitle').textContent=t('ნომერი დადასტურებულია','Number verified');q('#waNote').textContent=t('თანახმა ვარ, Netai იყოს ჩემი პირადი ასისტენტი WhatsApp-ში და აქ გამომიგზავნოს ჩემი დავალებების შედეგები და შეხსენებები.','I agree that Netai may be my personal assistant in WhatsApp and send me my task results and reminders there.');consentBox.hidden=false;q('#waAgree').onclick=()=>choose('granted',data);q('#waLater').onclick=()=>choose('postponed',data);q('#waAgree').focus()}
+ async function choose(choice,data){if(pending)return;busy(true);q('#waAgree').disabled=true;q('#waLater').disabled=true;try{await fetch('/api/whatsapp/choice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({choice})})}catch(e){}finally{busy(false);q('#waAgree').disabled=false;q('#waLater').disabled=false}if(modal.open)openChat(data)}
+"""
+
+
 def wa_gate(js):
     if "modal.id='waGate'" not in js:
         return js
@@ -83,7 +97,12 @@ def wa_gate(js):
    if(res.status===403&&action==='name'){const x=Error('refused');x.detail=data.message;throw x}
    if(!res.ok||data.ok!==true)throw Error("""),
         ("{phone:number,code:otp.value}", "{phone:number,code:otp.value,via:'wa'}"),
-        ("q('#waNumber').hidden=!!step;", "q('#waNumber').hidden=!!step;q('#waName').hidden=true;"),
+        ("q('#waNumber').hidden=!!step;", "q('#waNumber').hidden=!!step;q('#waName').hidden=true;q('#waConsent').hidden=true;go.hidden=false;"),
+        ('<p role="alert" id="waError"></p>', WA_CONSENT_HTML),
+        ("""     clearInterval(clock);otp.value='';
+     const dest=""", """     clearInterval(clock);otp.value='';
+     if(data.askConsent){askConsent(data);return}
+     const dest="""),
         ("""}catch(e){
      if(id!==run)return;
      error.textContent=e.message==='code'""", """}catch(e){
@@ -91,7 +110,10 @@ def wa_gate(js):
      if(e.message==='name'){askName();return}
      error.textContent=e.message==='code'"""),
         ("form.onsubmit=e=>{e.preventDefault();submit(!!step)};",
-         WA_GATE_FUNCS + " form.onsubmit=e=>{e.preventDefault();if(step===2)named();else submit(!!step)};"),
+         WA_GATE_FUNCS.replace("if(id!==run||!modal.open)return;openChat(data)}",
+                               "if(id!==run||!modal.open)return;if(data.askConsent)askConsent(data);else openChat(data)}")
+         + WA_CONSENT_FUNCS
+         + " form.onsubmit=e=>{e.preventDefault();if(step===3)return;if(step===2)named();else submit(!!step)};"),
     ]
     for old, new in swaps:
         if new is None:
@@ -102,6 +124,63 @@ def wa_gate(js):
         if n != 1:
             raise SystemExit('wa_gate: expected one match for ' + old[:50])
     return js
+
+
+# Lika's task, 30 Dec: consent can be taken back from the profile. The account
+# menu shows whether Netai's WhatsApp messages are on, with a switch beside it
+# (PUT /profile/whatsapp through the bridge; „გაჩერება" in the chat does the same).
+ACCOUNT_WA_ROW = {
+    'ka': ('WhatsApp', 'WhatsApp-ის შეტყობინებები'),
+    'en': ('WhatsApp', 'WhatsApp messages'),
+}
+ACCOUNT_WA_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+                   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+                   '<path d="M21 11.5a8.4 8.4 0 0 1-12.3 7.4L3 21l2.1-5.6A8.4 8.4 0 1 1 21 11.5z"/></svg>')
+
+
+def account_wa_row(body, lang):
+    title, label = ACCOUNT_WA_ROW.get(lang, ACCOUNT_WA_ROW['en'])
+    row = ('<div class="am-cx" id="acWaRow">\n            <span class="am-cx-ic">' + ACCOUNT_WA_ICON +
+           '</span>\n            <div><b>' + title + '</b><span id="acWa" aria-label="' + label +
+           '"></span></div>\n            <button type="button" class="am-copy" id="acWaBtn"></button>\n'
+           '          </div>\n          ')
+    anchor = '<section class="am-inv"'
+    if body.count(anchor) != 1:
+        return body
+    return body.replace(anchor, row + anchor)
+
+
+ACCOUNT_WA_CALL = ('    $("acCode").textContent = code;\n  }', '    $("acCode").textContent = code;\n    renderWa(u);\n  }')
+ACCOUNT_WA_FUNCS = """
+  const waKa = document.documentElement.lang === "ka";
+  function renderWa(u) {
+    const on = u.whatsapp === "granted";
+    $("acWa").textContent = on ? (waKa ? "ჩართულია" : "On") : (waKa ? "გამორთულია" : "Off");
+    $("acWaBtn").textContent = on ? (waKa ? "გამორთვა" : "Turn off") : (waKa ? "ჩართვა" : "Turn on");
+    $("acWaBtn").hidden = DEMO;
+  }
+  $("acWaBtn").addEventListener("click", async e => {
+    if (!user) return;
+    const b = e.currentTarget, next = user.whatsapp !== "granted";
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/whatsapp/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: next }) });
+      if (!r.ok) throw Error("switch");
+      user = Object.assign({}, user, { whatsapp: next ? "granted" : "declined" });
+      renderWa(user);
+    } catch (err) { toast(waKa ? "ვერ შეიცვალა. სცადე თავიდან." : "Could not change it. Try again."); }
+    finally { b.disabled = false; }
+  });
+"""
+
+
+def account_wa(js):
+    old, new = ACCOUNT_WA_CALL
+    if js.count(old) != 1:
+        return js
+    js = js.replace(old, new)
+    end = js.index(new) + len(new)
+    return js[:end] + '\n' + ACCOUNT_WA_FUNCS + js[end:]
 
 
 def fix_script(js):
@@ -118,6 +197,7 @@ def fix_script(js):
     js = re.sub(r'return new Promise\(\(res, rej\) => \{\s*const x = new XMLHttpRequest\(\);.*?x\.send\(fd\);\s*\}\);',
                 'return window.netaiBridge.upload(file, onProgress);', js, flags=re.S)
     js = wa_gate(js)
+    js = account_wa(js)
     js = js.replace("""      stopTimer(); signIn(res.user);
     } catch (ex) {""", """      stopTimer(); signIn(res.user);
     } catch (ex) {
@@ -142,6 +222,7 @@ def split_page(html, name):
     body_styles = ''.join(re.findall(r'<style[^>]*>.*?</style>', body, re.S))
     body = re.sub(r'<style[^>]*>.*?</style>', '', body, flags=re.S)
     body = fix_links(body)
+    body = account_wa_row(body, lang)
     # Prices are the server's: the cards are drawn from GET /billing/offer.
     body = re.sub(r'(<div class="plans")>.*?</div>\s*</div>\s*</section>',
                   r'\1 id="plansLive"></div>\n    </div>\n  </section>', body, count=1, flags=re.S)
